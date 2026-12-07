@@ -153,13 +153,13 @@ document.addEventListener('focusout',()=>setTimeout(()=>{if(!saving&&!blocked)re
 addEventListener('online',()=>{if(dirty)void flush();else void refreshRemote();});
 
 function installToolbar(){
-  document.querySelector('#cloud-user').textContent=user.email+' · '+({admin:'Administrador',editor:'Editor',viewer:'Somente leitura'}[role]);
+  document.querySelector('#cloud-user').textContent=user.email+' · '+({admin:'Administrador',editor:'Editor',viewer:'Cliente · Visão Executiva'}[role]);
   document.querySelector('#cloud-signout').onclick=async()=>{if(dirty){await flush();if(dirty||blocked)return;}await signOut(auth);location.reload();};
   document.querySelector('#cloud-sync').onclick=flush;
   const team=document.querySelector('#cloud-team');team.hidden=role!=='admin';
   team.onclick=async()=>{
     const box=document.querySelector('#cloud-members');box.hidden=!box.hidden;if(box.hidden)return;
-    const rows=await getDocs(collection(db,'access'));document.querySelector('#cloud-member-list').textContent=rows.docs.map(d=>[d.id,d.data().company,({admin:'Administrador',editor:'Editor',viewer:'Somente leitura'}[d.data().role])].join(' — ')).join('\n')||'Nenhum usuário adicional cadastrado.';
+    const rows=await getDocs(collection(db,'access'));document.querySelector('#cloud-member-list').textContent=rows.docs.map(d=>[d.id,d.data().company,({admin:'Administrador',editor:'Editor',viewer:'Cliente · Visão Executiva'}[d.data().role])].join(' — ')).join('\n')||'Nenhum usuário adicional cadastrado.';
   };
   document.querySelector('#cloud-member-form').onsubmit=async e=>{
     e.preventDefault();const email=document.querySelector('#cloud-member-email').value.trim().toLowerCase(),memberRole=document.querySelector('#cloud-member-role').value,company=document.querySelector('#cloud-member-company').value;

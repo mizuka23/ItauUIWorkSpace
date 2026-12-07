@@ -36,12 +36,21 @@ export function mergeState(base,local,remote,choices={}){
     // Save timestamps are metadata, never a business-field conflict.
     if(parts.length===1&&parts[0]==='savedAt')return [l,r].filter(v=>typeof v==='string').sort().at(-1)||null;
     if(object(l)&&object(r)&&(object(b)||b===absent)){
+      // Allocation amounts and the contract total form one financial agreement.
+      // Independent concurrent additions must not produce a rateio above its total.
+      if(parts.length===3&&parts[0]==='custos'&&parts[1]==='pos'&&[b,l,r].some(v=>object(v)&&Object.hasOwn(v,'eapAllocations48'))){
+        const fields=['eapAllocations48','valorOriginal','valor','linha','grupo'];
+        const financial=v=>Object.fromEntries(fields.filter(k=>object(v)&&Object.hasOwn(v,k)).map(k=>[k,v[k]]));
+        const bf=financial(b),lf=financial(l),rf=financial(r);
+        if(!equal(lf,bf)&&!equal(rf,bf)&&!equal(lf,rf))return conflict(b,l,r,parts);
+      }
       const out={};for(const k of new Set([...Object.keys(b===absent?{}:b),...Object.keys(l),...Object.keys(r)])){
         const value=merge(b!==absent&&Object.hasOwn(b,k)?b[k]:absent,Object.hasOwn(l,k)?l[k]:absent,Object.hasOwn(r,k)?r[k]:absent,[...parts,k]);
         if(value!==absent)Object.defineProperty(out,k,{value,enumerable:true,writable:true,configurable:true});
       }return out;
     }
     if(Array.isArray(l)&&Array.isArray(r)&&(Array.isArray(b)||b===absent)){
+      if(parts.length===2&&parts[0]==='custos'&&parts[1]==='budgetMonthly48')return conflict(b,l,r,parts);
       const prior=b===absent?[]:b,key=arrayKey([prior,l,r]);
       if(key){
         const bm=new Map(prior.map(v=>[key(v),v])),lm=new Map(l.map(v=>[key(v),v])),rm=new Map(r.map(v=>[key(v),v]));
