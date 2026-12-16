@@ -44,6 +44,11 @@ export function mergeState(base,local,remote,choices={}){
         const bf=financial(b),lf=financial(l),rf=financial(r);
         if(!equal(lf,bf)&&!equal(rf,bf)&&!equal(lf,rf))return conflict(b,l,r,parts);
       }
+      // Cost Breakdown budget components form one amount, even during concurrent edits.
+      if(parts.length===3&&parts[0]==='custos'&&parts[1]==='linhas'){
+        const budget=v=>['inicial','alteracoes','orcamento'].map(k=>object(v)?v[k]:undefined);
+        if(!equal(budget(l),budget(b))&&!equal(budget(r),budget(b))&&!equal(budget(l),budget(r)))return conflict(b,l,r,parts);
+      }
       const out={};for(const k of new Set([...Object.keys(b===absent?{}:b),...Object.keys(l),...Object.keys(r)])){
         const value=merge(b!==absent&&Object.hasOwn(b,k)?b[k]:absent,Object.hasOwn(l,k)?l[k]:absent,Object.hasOwn(r,k)?r[k]:absent,[...parts,k]);
         if(value!==absent)Object.defineProperty(out,k,{value,enumerable:true,writable:true,configurable:true});

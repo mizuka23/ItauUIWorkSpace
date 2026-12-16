@@ -19,3 +19,6 @@ firebase-session/
 *.lnk
 .DS_Store
 Thumbs.db
+
+# Ferramentas locais de publicação e arquivos de conferência
+.publish-tools/
