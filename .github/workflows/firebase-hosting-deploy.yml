@@ -1,0 +1,53 @@
+name: Deploy Firebase Hosting (Itau IU Workplace)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firebase-hosting-live
+  cancel-in-progress: false
+
+jobs:
+  validate_and_deploy:
+    name: Validar e publicar no Firebase Hosting
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validar estrutura, sintaxe e segurança do HTML público
+        run: node scripts/validate.mjs
+
+      - name: Executar testes automatizados
+        run: |
+          node scripts/test-cost-budget-merge.mjs
+          node scripts/test-risk-count.cjs
+          node scripts/test-contingency-consumption.cjs
+
+      - name: Verificar segredo de publicação configurado
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_ITAU_UI_WORKPLACE }}
+        run: |
+          if [ -z "$FIREBASE_SA" ]; then
+            echo "::error::O secret FIREBASE_SERVICE_ACCOUNT_ITAU_UI_WORKPLACE não está configurado em Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Publicar no Firebase Hosting (live)
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_ITAU_UI_WORKPLACE }}
+          channelId: live
+          projectId: itau-ui-workplace

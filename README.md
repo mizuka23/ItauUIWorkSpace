@@ -41,4 +41,19 @@ As regras em `firestore.rules` são as mesmas da versão recuperada do projeto. 
 
 Edite os arquivos em `public/`, execute `npm run validate` e publique com `npm run deploy`. O botão de exportação do portal pode produzir uma cópia com dados; não substitua `public/index.html` por essa cópia.
 
-Este envio organiza os arquivos no GitHub. Não configura publicação automática nem cria credenciais de acesso para o GitHub Actions.
+## Publicação automática (GitHub Actions)
+
+O workflow [.github/workflows/firebase-hosting-deploy.yml](.github/workflows/firebase-hosting-deploy.yml) executa automaticamente em todo `push` na branch `main` (e também pode ser acionado manualmente via *Actions → Run workflow*):
+
+1. Valida a estrutura, sintaxe e ausência de dados em `ps-data` (`node scripts/validate.mjs`).
+2. Executa os testes automatizados em `scripts/`.
+3. Publica **somente o Firebase Hosting** (`channelId: live`, projeto `itau-ui-workplace`), sem alterar Firestore, regras ou Authentication.
+
+### Credencial necessária no GitHub
+
+Para que o workflow consiga publicar no Firebase, é necessário cadastrar o segredo abaixo em **Settings → Secrets and variables → Actions → New repository secret** no repositório GitHub:
+
+- **Nome do secret**: `FIREBASE_SERVICE_ACCOUNT_ITAU_UI_WORKPLACE`
+- **Valor**: conteúdo completo do arquivo JSON da conta de serviço do Google Cloud / Firebase com permissão **Administrador do Firebase Hosting** (`roles/firebasehosting.admin`), gerado no Console do Firebase (**Configurações do projeto → Contas de serviço → Gerar nova chave privada**) ou via `npx -y firebase-tools@latest init hosting:github --project itau-ui-workplace`.
+
+> Nunca faça commit do arquivo JSON da chave privada no repositório (ele já está bloqueado pelo `.gitignore`).
