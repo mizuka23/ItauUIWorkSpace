@@ -60,6 +60,6 @@ A pipeline [.gitlab-ci.yml](.gitlab-ci.yml) executa automaticamente em todo `pus
 
 ### GitHub Actions (`.github/workflows/firebase-hosting-deploy.yml`)
 
-O repositório no GitLab mantém **Push Mirroring** para `https://github.com/mizuka23/ItauUIWorkSpace`. O workflow [.github/workflows/firebase-hosting-deploy.yml](.github/workflows/firebase-hosting-deploy.yml) continua configurado no GitHub usando o secret `FIREBASE_SERVICE_ACCOUNT_ITAU_UI_WORKPLACE`.
+O repositório no GitLab mantém **Push Mirroring** para `https://github.com/mizuka23/ItauUIWorkSpace`. O workflow [.github/workflows/firebase-hosting-deploy.yml](.github/workflows/firebase-hosting-deploy.yml) está mantido apenas para execução manual (`workflow_dispatch`) para evitar deploys duplicados quando o Push Mirroring atualizar o GitHub (usando o secret `FIREBASE_SERVICE_ACCOUNT_ITAU_UI_WORKPLACE`).
 
 > Nunca faça commit do arquivo JSON da chave privada no repositório (ele já está bloqueado pelo `.gitignore`).

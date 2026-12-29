@@ -1,9 +1,8 @@
 name: Deploy Firebase Hosting (Itau IU Workplace)
 
+# Deploy automático ativo no GitLab CI/CD (.gitlab-ci.yml).
+# Mantido apenas em modo manual para evitar deploy duplicado com Push Mirroring.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
