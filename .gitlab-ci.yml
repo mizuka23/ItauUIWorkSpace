@@ -1,0 +1,29 @@
+stages:
+  - deploy
+
+deploy_firebase_hosting:
+  stage: deploy
+  image: node:22
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  script:
+    - node scripts/validate.mjs
+    - node scripts/test-cost-budget-merge.mjs
+    - node scripts/test-risk-count.cjs
+    - node scripts/test-contingency-consumption.cjs
+    - node scripts/test-access-requests.mjs
+    - |
+      if [ -z "${FIREBASE_SERVICE_ACCOUNT:-}" ]; then
+        echo "Erro: variável FIREBASE_SERVICE_ACCOUNT não está definida no GitLab CI/CD."
+        exit 1
+      fi
+      if [ -f "$FIREBASE_SERVICE_ACCOUNT" ]; then
+        export GOOGLE_APPLICATION_CREDENTIALS="$FIREBASE_SERVICE_ACCOUNT"
+      else
+        printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > /tmp/firebase-sa.json
+        chmod 600 /tmp/firebase-sa.json
+        export GOOGLE_APPLICATION_CREDENTIALS="/tmp/firebase-sa.json"
+      fi
+      npx -y firebase-tools@latest deploy --only hosting --project itau-ui-workplace --non-interactive
+  after_script:
+    - rm -f /tmp/firebase-sa.json

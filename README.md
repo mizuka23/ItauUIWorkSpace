@@ -41,19 +41,25 @@ As regras em `firestore.rules` são as mesmas da versão recuperada do projeto. 
 
 Edite os arquivos em `public/`, execute `npm run validate` e publique com `npm run deploy`. O botão de exportação do portal pode produzir uma cópia com dados; não substitua `public/index.html` por essa cópia.
 
-## Publicação automática (GitHub Actions)
+## Publicação automática (GitLab CI/CD e GitHub Actions)
 
-O workflow [.github/workflows/firebase-hosting-deploy.yml](.github/workflows/firebase-hosting-deploy.yml) executa automaticamente em todo `push` na branch `main` (e também pode ser acionado manualmente via *Actions → Run workflow*):
+### GitLab CI/CD (`.gitlab-ci.yml`)
+
+A pipeline [.gitlab-ci.yml](.gitlab-ci.yml) executa automaticamente em todo `push` na branch `main` no GitLab (`https://gitlab.com/tt-group9923053/itau_ui_workspace`):
 
 1. Valida a estrutura, sintaxe e ausência de dados em `ps-data` (`node scripts/validate.mjs`).
-2. Executa os testes automatizados em `scripts/`.
-3. Publica **somente o Firebase Hosting** (`channelId: live`, projeto `itau-ui-workplace`), sem alterar Firestore, regras ou Authentication.
+2. Executa todos os testes automatizados em `scripts/`.
+3. Publica **somente o Firebase Hosting** (`itau-ui-workplace`), sem alterar Firestore, regras ou Authentication.
 
-### Credencial necessária no GitHub
+**Variável necessária no GitLab** (*Settings → CI/CD → Variables → Add variable*):
+- **Type:** `File`
+- **Visibility:** `Visible` (ou `Masked` se usar tipo `Variable` em linha única)
+- **Flags:** marque **Protect variable** e desmarque *Expand variable reference*
+- **Key:** `FIREBASE_SERVICE_ACCOUNT`
+- **Value:** conteúdo completo do arquivo JSON da conta de serviço `github-hosting-deploy` (papel `roles/firebasehosting.admin`).
 
-Para que o workflow consiga publicar no Firebase, é necessário cadastrar o segredo abaixo em **Settings → Secrets and variables → Actions → New repository secret** no repositório GitHub:
+### GitHub Actions (`.github/workflows/firebase-hosting-deploy.yml`)
 
-- **Nome do secret**: `FIREBASE_SERVICE_ACCOUNT_ITAU_UI_WORKPLACE`
-- **Valor**: conteúdo completo do arquivo JSON da conta de serviço do Google Cloud / Firebase com permissão **Administrador do Firebase Hosting** (`roles/firebasehosting.admin`), gerado no Console do Firebase (**Configurações do projeto → Contas de serviço → Gerar nova chave privada**) ou via `npx -y firebase-tools@latest init hosting:github --project itau-ui-workplace`.
+O repositório no GitLab mantém **Push Mirroring** para `https://github.com/mizuka23/ItauUIWorkSpace`. O workflow [.github/workflows/firebase-hosting-deploy.yml](.github/workflows/firebase-hosting-deploy.yml) continua configurado no GitHub usando o secret `FIREBASE_SERVICE_ACCOUNT_ITAU_UI_WORKPLACE`.
 
 > Nunca faça commit do arquivo JSON da chave privada no repositório (ele já está bloqueado pelo `.gitignore`).
