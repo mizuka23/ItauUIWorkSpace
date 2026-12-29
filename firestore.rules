@@ -1,5 +1,6 @@
 // Data model: access/{lowercase-email}: role (viewer/editor/admin), company
-// (Turner/Itaú), updatedBy (administrator UID), updatedAt (server timestamp).
+// (Turner/Itaú), optional name, updatedBy (administrator UID), updatedAt (server timestamp).
+// access_requests/{lowercase-email}: automatic first-access request waiting for admin approval.
 // portal/main: integer revision and chunks, snapshot ID, updater UID/email/time.
 // snapshots/{snapshot}/chunks/{chunk}: immutable string payload, index and creator UID.
 // audit/{entry}: immutable UID/email/time/revision/snapshot for each save.
@@ -9,26 +10,49 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null && request.auth.token.firebase.sign_in_provider == 'password' && request.auth.token.email is string; }
     function member() { return signedIn() && exists(/databases/$(database)/documents/access/$(request.auth.token.email.lower())); }
-    function role() { return get(/databases/$(database)/documents/access/$(request.auth.token.email.lower())).data.role; }
-    function owner() { return member() && role() == 'admin'; }
+    function accessData() { return get(/databases/$(database)/documents/access/$(request.auth.token.email.lower())).data; }
+    function role() { return accessData().role; }
+    function company() { return accessData().company; }
+    function owner() { return member() && company() == 'Turner' && role() == 'admin'; }
     function reader() { return member() && role() in ['viewer','editor','admin']; }
-    function editor() { return member() && role() in ['editor','admin']; }
+    function editor() { return member() && company() == 'Turner' && role() in ['editor','admin']; }
     function admin() { return owner(); }
     // Permissions are provisioned by the trusted administrator, never by sign-up.
+    // Turner & Townsend: full portal access (editor/admin). Itaú: executive read-only view (viewer).
     function isValidAccess() {
       let d = request.resource.data;
       return d.keys().hasAll(['role','company','updatedBy','updatedAt'])
-        && d.keys().hasOnly(['role','company','updatedBy','updatedAt'])
-        && d.company in ['Turner','Itaú'] && d.role in ['viewer','editor','admin']
+        && d.keys().hasOnly(['role','company','name','updatedBy','updatedAt'])
+        && (!('name' in d) || (d.name is string && d.name.size() <= 120))
+        && ((d.company == 'Turner' && d.role in ['editor','admin'])
+            || (d.company == 'Itaú' && d.role == 'viewer'))
         && d.updatedBy == request.auth.uid && d.updatedAt == request.time;
     }
     match /access/{email} {
       allow get: if signedIn() && (email == request.auth.token.email.lower() || admin());
       allow list: if admin();
-      allow create, update: if admin() && email != request.auth.token.email.lower()
+      allow create: if admin() && email != request.auth.token.email.lower()
+        && email.size() <= 254 && email.matches('[^/@]+@[^/@]+')
+        && email == email.lower() && isValidAccess();
+      allow update: if admin() && email != request.auth.token.email.lower()
+        && resource.data.role != 'admin'
         && email.size() <= 254 && email.matches('[^/@]+@[^/@]+')
         && email == email.lower() && isValidAccess();
       allow delete: if admin() && email != request.auth.token.email.lower();
+    }
+    match /access_requests/{email} {
+      allow get: if signedIn() && (email == request.auth.token.email.lower() || admin());
+      allow list: if admin();
+      allow create, update: if signedIn()
+        && email == request.auth.token.email.lower()
+        && email.size() <= 254 && email.matches('[^/@]+@[^/@]+')
+        && email == email.lower()
+        && request.resource.data.keys().hasAll(['email','uid','requestedAt'])
+        && request.resource.data.keys().hasOnly(['email','uid','requestedAt'])
+        && request.resource.data.email == request.auth.token.email.lower()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.requestedAt == request.time;
+      allow delete: if admin();
     }
     match /portal/main {
       allow read: if reader();

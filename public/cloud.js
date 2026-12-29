@@ -1,13 +1,13 @@
 import {clone,equal,mergeState} from './portal-merge.mjs';
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js';
 import {getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged} from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js';
-import {getFirestore, doc, getDoc, collection, getDocs, runTransaction, onSnapshot, serverTimestamp, setDoc} from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js';
+import {getFirestore, doc, getDoc, collection, getDocs, runTransaction, onSnapshot, serverTimestamp, setDoc, deleteDoc} from 'https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js';
 import {firebaseConfig, administratorEmail} from './firebase-config.js';
 
 const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getFirestore(app);
 auth.languageCode="pt-BR";
 const root=doc(db,'portal/main'),gate=document.querySelector('#cloud-gate'),status=document.querySelector('#cloud-status');
-let user,role,revision=0,dirty=false,saving=false,blocked=false,timer,stopWatch,ready=false,lastLocal,changeCounter=0;
+let user,role,userCompany,revision=0,dirty=false,saving=false,blocked=false,timer,stopWatch,stopRequestsWatch,ready=false,lastLocal,changeCounter=0;
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const message=s=>{status.textContent=s;};
 function screen(title,text,controls=''){
@@ -152,21 +152,212 @@ const session={
 document.addEventListener('focusout',()=>setTimeout(()=>{if(!saving&&!blocked)reconcile();},150));
 addEventListener('online',()=>{if(dirty)void flush();else void refreshRemote();});
 
+const ROLE_LABELS={admin:'Administrador',editor:'Editor · Acesso completo',viewer:'Cliente · Visão Executiva'};
+const COMPANY_LABELS={Turner:'Turner & Townsend','Itaú':'Itaú'};
+function allowedRolesForCompany(company){
+  return company==='Itaú'
+    ?[['viewer','Cliente · Visão Executiva (somente leitura)']]
+    :[['editor','Editor · Acesso completo'],['admin','Administrador']];
+}
+function normalizeRoleForCompany(company,candidateRole){
+  const allowed=allowedRolesForCompany(company).map(([value])=>value);
+  return allowed.includes(candidateRole)?candidateRole:allowed[0];
+}
+function roleOptionsHTML(company,selectedRole){
+  const normalized=normalizeRoleForCompany(company,selectedRole);
+  return allowedRolesForCompany(company).map(([value,label])=>`<option value="${value}"${normalized===value?' selected':''}>${escape(label)}</option>`).join('');
+}
+function defaultChoiceForEmail(email){
+  const company=/@[^@]*itau/i.test(String(email||''))?'Itaú':'Turner';
+  return {company,role:normalizeRoleForCompany(company,'editor')};
+}
+function formatRequestDate(value){
+  try{
+    const d=value?.toDate?value.toDate():(value instanceof Date?value:null);
+    return d?d.toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}):'';
+  }catch(e){return '';}
+}
+async function registerAccessRequest(targetUser){
+  if(!targetUser?.email||!targetUser?.uid)return false;
+  const normalized=targetUser.email.trim().toLowerCase();
+  try{
+    await setDoc(doc(db,'access_requests',normalized),{email:normalized,uid:targetUser.uid,requestedAt:serverTimestamp()});
+    return true;
+  }catch(error){return false;}
+}
+async function upsertTeamAccess({email,name='',company='Turner',memberRole='editor'}){
+  const normalized=email.trim().toLowerCase();
+  if(!normalized||!normalized.includes('@'))throw Error('Informe um e-mail válido.');
+  if(normalized===user.email.toLowerCase())throw Error('Seu próprio perfil não pode ser alterado aqui.');
+  if(!['Turner','Itaú'].includes(company))throw Error('Empresa inválida.');
+  const allowed=allowedRolesForCompany(company).map(([value])=>value);
+  if(!allowed.includes(memberRole))throw Error(company==='Itaú'?'Usuários do Itaú têm acesso exclusivo de visualização (Visão Executiva).':'Usuários da Turner & Townsend devem ter perfil Editor ou Administrador.');
+  const cleanName=String(name||'').trim().slice(0,120);
+  const payload={role:memberRole,company,updatedBy:user.uid,updatedAt:serverTimestamp()};
+  if(cleanName)payload.name=cleanName;
+  await setDoc(doc(db,'access',normalized),payload);
+  await deleteDoc(doc(db,'access_requests',normalized)).catch(()=>{});
+}
 function installToolbar(){
-  document.querySelector('#cloud-user').textContent=user.email+' · '+({admin:'Administrador',editor:'Editor',viewer:'Cliente · Visão Executiva'}[role]);
+  const companyLabel=COMPANY_LABELS[userCompany]||userCompany;
+  document.querySelector('#cloud-user').textContent=[user.email,companyLabel,ROLE_LABELS[role]].filter(Boolean).join(' · ');
   document.querySelector('#cloud-signout').onclick=async()=>{if(dirty){await flush();if(dirty||blocked)return;}await signOut(auth);location.reload();};
-  document.querySelector('#cloud-sync').onclick=flush;
+  const syncBtn=document.querySelector('#cloud-sync');syncBtn.hidden=role==='viewer';syncBtn.onclick=flush;
   const team=document.querySelector('#cloud-team');team.hidden=role!=='admin';
-  team.onclick=async()=>{
-    const box=document.querySelector('#cloud-members');box.hidden=!box.hidden;if(box.hidden)return;
-    const rows=await getDocs(collection(db,'access'));document.querySelector('#cloud-member-list').textContent=rows.docs.map(d=>[d.id,d.data().company,({admin:'Administrador',editor:'Editor',viewer:'Cliente · Visão Executiva'}[d.data().role])].join(' — ')).join('\n')||'Nenhum usuário adicional cadastrado.';
+  if(role!=='admin')return;
+  const box=document.querySelector('#cloud-members'),pendingBox=document.querySelector('#cloud-pending-box'),pendingTitle=document.querySelector('#cloud-pending-title'),pendingList=document.querySelector('#cloud-pending-list'),memberList=document.querySelector('#cloud-member-list'),memberFeedback=document.querySelector('#cloud-member-feedback'),refreshBtn=document.querySelector('#cloud-members-refresh'),closeBtn=document.querySelector('#cloud-members-close'),form=document.querySelector('#cloud-member-form'),submitBtn=document.querySelector('#cloud-member-submit');
+  const formCompany=document.querySelector('#cloud-member-company'),formRole=document.querySelector('#cloud-member-role');
+  const syncFormRoles=()=>{formRole.innerHTML=roleOptionsHTML(formCompany.value,formRole.value);};
+  formCompany.onchange=syncFormRoles;
+  syncFormRoles();
+  const requestChoices=new Map();
+  let authorizedEmails=new Set(),membersByEmail=new Map(),latestRequests=[];
+  const updateTeamButton=count=>{
+    team.innerHTML=count>0?`Equipe <span class="cloud-badge" title="${count} solicitação(ões) pendente(s)">${count}</span>`:'Equipe';
   };
-  document.querySelector('#cloud-member-form').onsubmit=async e=>{
-    e.preventDefault();const email=document.querySelector('#cloud-member-email').value.trim().toLowerCase(),memberRole=document.querySelector('#cloud-member-role').value,company=document.querySelector('#cloud-member-company').value;
-    if(email===user.email.toLowerCase()){document.querySelector('#cloud-member-feedback').textContent='Seu próprio perfil não pode ser alterado aqui.';return;}
-    try{await setDoc(doc(db,'access',email),{role:memberRole,company,updatedBy:user.uid,updatedAt:serverTimestamp()});document.querySelector('#cloud-member-feedback').textContent='Acesso atualizado para '+email;}
-    catch(error){document.querySelector('#cloud-member-feedback').textContent=error.message;}
+  const renderPending=()=>{
+    const pending=latestRequests.filter(r=>!authorizedEmails.has(r.email));
+    updateTeamButton(pending.length);
+    pendingBox.hidden=pending.length===0;
+    if(!pending.length){pendingList.innerHTML='';return;}
+    pendingTitle.textContent=`Solicitações pendentes (${pending.length})`;
+    pendingList.innerHTML=pending.map(req=>{
+      const choice=requestChoices.get(req.email)||defaultChoiceForEmail(req.email);
+      choice.role=normalizeRoleForCompany(choice.company,choice.role);
+      requestChoices.set(req.email,choice);
+      const when=formatRequestDate(req.requestedAt);
+      return `<div class="team-access-row team-pending-row" data-req-email="${escape(req.email)}"><div><strong>${escape(req.email)}</strong><small>Tentou acessar e aguarda liberação${when?' · '+escape(when):''}</small></div><div class="team-pending-actions"><select data-req-company="${escape(req.email)}" aria-label="Empresa de ${escape(req.email)}"><option value="Turner"${choice.company==='Turner'?' selected':''}>Turner &amp; Townsend</option><option value="Itaú"${choice.company==='Itaú'?' selected':''}>Itaú</option></select><select data-req-role="${escape(req.email)}" aria-label="Perfil de ${escape(req.email)}">${roleOptionsHTML(choice.company,choice.role)}</select><button type="button" class="team-btn-primary" data-req-approve="${escape(req.email)}">Autorizar</button><button type="button" class="team-btn-link" data-req-dismiss="${escape(req.email)}">Recusar</button></div></div>`;
+    }).join('');
+    pendingList.querySelectorAll('[data-req-company]').forEach(el=>{
+      el.onchange=()=>{
+        const emailKey=el.dataset.reqCompany,prev=requestChoices.get(emailKey)||defaultChoiceForEmail(emailKey),nextRole=normalizeRoleForCompany(el.value,prev.role);
+        requestChoices.set(emailKey,{company:el.value,role:nextRole});
+        const roleEl=el.closest('.team-pending-actions')?.querySelector('[data-req-role]');
+        if(roleEl)roleEl.innerHTML=roleOptionsHTML(el.value,nextRole);
+      };
+    });
+    pendingList.querySelectorAll('[data-req-role]').forEach(el=>{
+      el.onchange=()=>{const emailKey=el.dataset.reqRole,prev=requestChoices.get(emailKey)||defaultChoiceForEmail(emailKey);requestChoices.set(emailKey,{...prev,role:normalizeRoleForCompany(prev.company,el.value)});};
+    });
+    pendingList.querySelectorAll('[data-req-approve]').forEach(btn=>{
+      btn.onclick=async()=>{
+        const reqEmail=btn.dataset.reqApprove,choice=requestChoices.get(reqEmail)||defaultChoiceForEmail(reqEmail),finalRole=normalizeRoleForCompany(choice.company,choice.role);
+        btn.disabled=true;memberFeedback.textContent='';
+        try{
+          await upsertTeamAccess({email:reqEmail,company:choice.company,memberRole:finalRole});
+          requestChoices.delete(reqEmail);
+          memberFeedback.textContent=`Acesso de ${reqEmail} liberado como ${COMPANY_LABELS[choice.company]||choice.company} · ${ROLE_LABELS[finalRole]||finalRole}.`;
+          await loadMembers();
+        }catch(error){memberFeedback.textContent=error.message||'Não foi possível liberar o acesso.';}
+        finally{btn.disabled=false;}
+      };
+    });
+    pendingList.querySelectorAll('[data-req-dismiss]').forEach(btn=>{
+      btn.onclick=async()=>{
+        const reqEmail=btn.dataset.reqDismiss;
+        if(!confirm(`Recusar e remover a solicitação de ${reqEmail}?`))return;
+        btn.disabled=true;memberFeedback.textContent='';
+        try{
+          await deleteDoc(doc(db,'access_requests',reqEmail));
+          requestChoices.delete(reqEmail);
+          memberFeedback.textContent=`Solicitação de ${reqEmail} removida.`;
+          await loadMembers();
+        }catch(error){memberFeedback.textContent=error.message||'Erro ao remover solicitação.';}
+        finally{btn.disabled=false;}
+      };
+    });
   };
+  const loadMembers=async()=>{
+    refreshBtn.disabled=true;
+    if(!memberList.children.length)memberList.innerHTML='<div class="team-empty-mini">Carregando usuários autorizados...</div>';
+    try{
+      const [accessSnap,reqSnap]=await Promise.all([
+        getDocs(collection(db,'access')),
+        getDocs(collection(db,'access_requests')).catch(()=>({docs:[]}))
+      ]);
+      const members=accessSnap.docs.map(d=>({email:d.id,...d.data()})).sort((a,b)=>a.email.localeCompare(b.email));
+      authorizedEmails=new Set(members.map(m=>m.email));
+      membersByEmail=new Map(members.map(m=>[m.email,m]));
+      latestRequests=reqSnap.docs.map(d=>({email:d.id,...d.data()})).sort((a,b)=>a.email.localeCompare(b.email));
+      renderPending();
+      if(!members.length){memberList.innerHTML='<div class="team-empty-mini">Nenhum usuário cadastrado.</div>';return;}
+      const selfEmail=user.email.toLowerCase();
+      memberList.innerHTML=members.map(m=>{
+        const isSelf=m.email===selfEmail;
+        const effectiveRole=m.company==='Itaú'?'viewer':m.role;
+        const canEdit=!isSelf&&m.role!=='admin';
+        const label=m.name?`${m.name} (${m.email})`:m.email;
+        const meta=`${COMPANY_LABELS[m.company]||m.company||'Equipe'} · ${ROLE_LABELS[effectiveRole]||effectiveRole}${isSelf?' · você':''}`;
+        const controls=canEdit
+          ?`<div class="team-member-actions"><select data-member-company="${escape(m.email)}" aria-label="Empresa de ${escape(m.email)}"><option value="Turner"${m.company==='Turner'?' selected':''}>Turner &amp; Townsend</option><option value="Itaú"${m.company==='Itaú'?' selected':''}>Itaú</option></select><select data-member-role="${escape(m.email)}" aria-label="Perfil de ${escape(m.email)}">${roleOptionsHTML(m.company,effectiveRole)}</select><button type="button" class="team-btn-primary" data-member-save="${escape(m.email)}" disabled>Salvar</button><button type="button" class="team-btn-link" data-member-revoke="${escape(m.email)}">Revogar</button></div>`
+          :(isSelf?'':`<button type="button" class="team-btn-link" data-member-revoke="${escape(m.email)}">Revogar</button>`);
+        return `<div class="team-access-row" data-member-row="${escape(m.email)}"><div><strong>${escape(label)}</strong><small>${escape(meta)}</small></div>${controls}</div>`;
+      }).join('');
+      memberList.querySelectorAll('[data-member-row]').forEach(row=>{
+        const targetEmail=row.dataset.memberRow,m=membersByEmail.get(targetEmail);
+        const compSel=row.querySelector('[data-member-company]'),roleSel=row.querySelector('[data-member-role]'),saveBtn=row.querySelector('[data-member-save]');
+        if(!compSel||!roleSel||!saveBtn||!m)return;
+        const initialRole=m.company==='Itaú'?'viewer':m.role;
+        const syncDirty=()=>{saveBtn.disabled=compSel.value===m.company&&roleSel.value===initialRole;};
+        compSel.onchange=()=>{
+          roleSel.innerHTML=roleOptionsHTML(compSel.value,roleSel.value);
+          syncDirty();
+        };
+        roleSel.onchange=syncDirty;
+        saveBtn.onclick=async()=>{
+          const nextCompany=compSel.value,nextRole=normalizeRoleForCompany(nextCompany,roleSel.value);
+          if(nextRole==='admin'&&!confirm(`Promover ${targetEmail} para Administrador? Após promovido, seu perfil não poderá mais ser editado por outros administradores.`))return;
+          saveBtn.disabled=true;memberFeedback.textContent='';
+          try{
+            await upsertTeamAccess({email:targetEmail,name:m.name||'',company:nextCompany,memberRole:nextRole});
+            memberFeedback.textContent=`Acesso de ${targetEmail} atualizado para ${COMPANY_LABELS[nextCompany]||nextCompany} · ${ROLE_LABELS[nextRole]||nextRole}.`;
+            await loadMembers();
+          }catch(error){memberFeedback.textContent=error.message||'Não foi possível atualizar o acesso.';syncDirty();}
+        };
+      });
+      memberList.querySelectorAll('[data-member-revoke]').forEach(btn=>{
+        btn.onclick=async()=>{
+          const targetEmail=btn.dataset.memberRevoke;
+          if(targetEmail===selfEmail)return;
+          if(!confirm(`Remover o acesso de ${targetEmail}?`))return;
+          btn.disabled=true;memberFeedback.textContent='';
+          try{
+            await deleteDoc(doc(db,'access',targetEmail));
+            memberFeedback.textContent=`Acesso de ${targetEmail} removido.`;
+            await loadMembers();
+          }catch(error){memberFeedback.textContent=error.message||'Erro ao remover acesso.';}
+          finally{btn.disabled=false;}
+        };
+      });
+    }catch(error){memberFeedback.textContent=error.message||'Erro ao carregar lista de acessos.';}
+    finally{refreshBtn.disabled=false;}
+  };
+  team.onclick=async()=>{box.hidden=!box.hidden;if(!box.hidden)await loadMembers();};
+  refreshBtn.onclick=loadMembers;
+  closeBtn.onclick=()=>{box.hidden=true;};
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const emailInput=document.querySelector('#cloud-member-email'),nameInput=document.querySelector('#cloud-member-name');
+    const normalized=emailInput.value.trim().toLowerCase();
+    if(membersByEmail.get(normalized)?.role==='admin'){memberFeedback.textContent='Não é permitido alterar a empresa ou o perfil de um administrador.';return;}
+    const finalCompany=formCompany.value,finalRole=normalizeRoleForCompany(finalCompany,formRole.value);
+    submitBtn.disabled=true;memberFeedback.textContent='';
+    try{
+      await upsertTeamAccess({email:emailInput.value,name:nameInput.value,company:finalCompany,memberRole:finalRole});
+      emailInput.value='';nameInput.value='';formCompany.value='Turner';syncFormRoles();
+      memberFeedback.textContent=`Acesso atualizado para ${normalized} (${COMPANY_LABELS[finalCompany]||finalCompany} · ${ROLE_LABELS[finalRole]||finalRole}).`;
+      await loadMembers();
+    }catch(error){memberFeedback.textContent=error.message||'Não foi possível salvar o acesso.';}
+    finally{submitBtn.disabled=false;}
+  };
+  void getDocs(collection(db,'access')).then(snap=>{
+    authorizedEmails=new Set(snap.docs.map(d=>d.id));
+    renderPending();
+  }).catch(()=>{});
+  stopRequestsWatch=onSnapshot(collection(db,'access_requests'),snap=>{
+    latestRequests=snap.docs.map(d=>({email:d.id,...d.data()})).sort((a,b)=>a.email.localeCompare(b.email));
+    renderPending();
+  },()=>{});
 }
 async function start(manifest){
   const data=await readSnapshot(manifest);revision=manifest.revision;
@@ -232,6 +423,7 @@ function loginScreen(mode='login'){
 }
 onAuthStateChanged(auth,async next=>{
   if(stopWatch)stopWatch();
+  if(stopRequestsWatch){stopRequestsWatch();stopRequestsWatch=null;}
   if(ready){location.reload();return;}
   user=next;
   if(!user){loginScreen();return;}
@@ -241,9 +433,13 @@ onAuthStateChanged(auth,async next=>{
       screen('Entre com e-mail e senha','Use sua conta de acesso ao portal.','<button id="cloud-other">Voltar ao login</button>');
       document.querySelector('#cloud-other').onclick=()=>signOut(auth);return;
     }
-    const member=await getDoc(doc(db,'access',user.email.toLowerCase()));role=member.exists()?member.data().role:null;
+    const member=await getDoc(doc(db,'access',user.email.toLowerCase()));
+    const rawRole=member.exists()?member.data().role:null;
+    userCompany=member.exists()?member.data().company:null;
+    role=!['admin','editor','viewer'].includes(rawRole)?null:(userCompany==='Itaú'?'viewer':rawRole);
     if(!['admin','editor','viewer'].includes(role)){
-      screen('Acesso não liberado','Peça ao administrador para liberar o e-mail '+user.email+'.','<button id="cloud-check-access">Verificar liberação</button><button id="cloud-other">Sair</button>');
+      const requested=await registerAccessRequest(user);
+      screen('Acesso aguardando liberação',requested?'Sua solicitação de acesso para '+user.email+' foi registrada automaticamente e está aguardando aprovação de um administrador.':'Peça ao administrador para liberar o e-mail '+user.email+'.','<button id="cloud-check-access">Verificar liberação</button><button id="cloud-other">Sair</button>');
       document.querySelector('#cloud-check-access').onclick=()=>location.reload();
       document.querySelector('#cloud-other').onclick=()=>signOut(auth);return;
     }

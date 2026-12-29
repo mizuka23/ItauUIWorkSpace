@@ -34,6 +34,7 @@ jobs:
           node scripts/test-cost-budget-merge.mjs
           node scripts/test-risk-count.cjs
           node scripts/test-contingency-consumption.cjs
+          node scripts/test-access-requests.mjs
 
       - name: Verificar segredo de publicação configurado
         env:
